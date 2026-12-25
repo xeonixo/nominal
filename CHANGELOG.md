@@ -4,6 +4,8 @@
 
 - **Models on your own computer**: if LM Studio or Ollama runs, its models are in `/model`, for workers too. You need no key for that.
   `nominal local` shows what was found, or takes the address of a server elsewhere. [More about it](INSTALL.md#local-ai)
+- **A model for simple work**: press `#` on a model in `/model`, like Haiku in a Claude subscription, and long reading goes to it. That
+  saves limit, but takes longer. [More about it](INSTALL.md#a-model-for-simple-work)
 
 ## 2.1.1
 

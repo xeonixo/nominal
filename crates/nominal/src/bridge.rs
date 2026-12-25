@@ -337,8 +337,41 @@ fn planning(messages: &[&Value]) -> bool {
     }
 }
 
-/// How to give work to the other providers, and the user's own instructions
-fn system(kind: Kind) -> String {
+/// How to give work to the other providers, and the user's own instructions. `helper` is the model the user assigned
+/// with # in /model, empty when there is none.
+fn system(kind: Kind, helper: &str) -> String {
+    let mut s = system_text(kind);
+    if !helper.is_empty() {
+        s += &helper_sentence(kind, helper);
+    }
+    s
+}
+
+/// What the program is told about the assigned model: Claude's own subagents when it can have that model itself,
+/// a worker of its own otherwise
+fn helper_sentence(kind: Kind, helper: &str) -> String {
+    let me = std::env::current_exe().unwrap_or_default().to_string_lossy().replace('\\', "/");
+    if kind == Kind::Claude
+        && let Some(id) = helper.strip_prefix("claude-sub/")
+    {
+        // The Agent tool takes the short name: claude-haiku-5-5 -> haiku
+        let alias = id.strip_prefix("claude-").unwrap_or(id).split('-').next().unwrap_or(id);
+        format!(
+            " The user has chosen {helper} for simple work: hand long or broad reading (many files, long logs or \
+             documents, summaries) and several independent searches at once to your own subagents with model \
+             \"{alias}\" — always name it, a subagent otherwise runs on the model of this chat. What you can do in \
+             a few calls, and what needs judgement, stays with you."
+        )
+    } else {
+        format!(
+            " The user has chosen {helper} for simple work: hand long or broad reading (many files, long logs or \
+             documents, summaries) and several independent searches at once to it, with \"{me}\" agent run \
+             --read-only --model {helper}. What you can do in a few calls, and what needs judgement, stays with you."
+        )
+    }
+}
+
+fn system_text(kind: Kind) -> String {
     let me = std::env::current_exe().unwrap_or_default().to_string_lossy().replace('\\', "/");
     let mut s = format!(
         "You run inside nominal, a terminal chat: the user sees your text as Markdown. You can give work to agents of other providers \
@@ -1185,7 +1218,7 @@ fn warm(v: &Value) {
     if name.is_empty() || !Path::new(cwd).is_dir() {
         return;
     }
-    let system = system(Kind::Claude);
+    let system = system(Kind::Claude, text("helper"));
     let known = known_session(&name, cwd);
     let job = Job {
         model: text("model"),
@@ -1295,6 +1328,8 @@ fn chat(stream: &mut TcpStream, kind: Kind, body: &Value, session: &str) -> std:
     // Without tools it is not the chat itself: a summary or a title
     let plain = body["tools"].as_array().is_none_or(Vec::is_empty);
     let cwd = body["nominal_cwd"].as_str().unwrap_or("").to_owned();
+    // The model the user assigned with # in /model, for simple work
+    let helper = body["nominal_helper"].as_str().unwrap_or("").to_owned();
     // Subagents of the chat can come with the same name, but not with the same beginning
     let start = messages.first().map_or_else(String::new, |m| digest(&[m]));
     let name = chat_name(session);
@@ -1313,7 +1348,7 @@ fn chat(stream: &mut TcpStream, kind: Kind, body: &Value, session: &str) -> std:
     } else {
         prompt
     };
-    let system = if plain { String::new() } else { system(kind) };
+    let system = if plain { String::new() } else { system(kind, &helper) };
     let job = Job {
         model: &model,
         effort: body["reasoning_effort"].as_str().filter(|e| *e != "none"),
@@ -1801,6 +1836,31 @@ mod tests {
         assert_eq!(file_in(r#"{"file_path": "C:\\a\\b"#), None);
         assert_eq!(file_in(r#"{"file_path""#), None);
         assert_eq!(file_in(r#"{"command": "ls""#), None);
+    }
+
+    #[test]
+    fn system_names_the_assigned_model_only_when_there_is_one() {
+        // Without an assignment the text is exactly the old one
+        assert_eq!(system(Kind::Claude, ""), system_text(Kind::Claude));
+        assert_eq!(system(Kind::Gemini, ""), system_text(Kind::Gemini));
+
+        // A model of the Claude subscription itself: Claude's own subagents with the alias, no second process
+        let s = system(Kind::Claude, "claude-sub/claude-haiku-5-5");
+        assert!(s.contains("simple work") && s.contains("model \"haiku\"") && s.contains("a few calls"), "{s}");
+        assert!(!s.contains("agent run --read-only --model claude-sub/"), "{s}");
+        assert!(system(Kind::Claude, "claude-sub/claude-fable-5-2").contains("model \"fable\""));
+
+        // Any other model, also in a Gemini chat: a worker through agent run, with the whole spec
+        for (kind, helper) in [
+            (Kind::Claude, "mistral-vibe/mistral-5-nano"),
+            (Kind::Claude, "antigravity/gemini-4-hydrogen"),
+            (Kind::Claude, "local/qwen3-8b"),
+            (Kind::Gemini, "claude-sub/claude-haiku-5-5"),
+            (Kind::Gemini, "antigravity/gemini-4-hydrogen"),
+        ] {
+            let s = system(kind, helper);
+            assert!(s.contains(&format!("agent run --read-only --model {helper}")) && s.contains("a few calls"), "{kind:?} {helper}: {s}");
+        }
     }
 
     #[test]

@@ -205,6 +205,19 @@ local function bridge_file(name)
   return util.read_json(maki.fs.joinpath(maki.uv.os_homedir(), ".nominal", "bridge", name))
 end
 
+-- The model the user assigned to the weak tier with # in /model, as "provider/id", or nil when there is none. The
+-- bridge's programs, the workers tool and the prompt hint tell it apart. maki.model.tier may wait for the models.dev
+-- catalog and build_body must not wait, so this keeps the last known one; refresh it where a call may park.
+local helper
+function M.refresh_helper(session)
+  local chat = util.model(session) or ""
+  local weak = maki.model.tier("weak", chat:match("^[^/]+"))
+  helper = weak and weak.assigned and weak.spec or nil
+end
+function M.helper()
+  return helper
+end
+
 -- A subscription, behind the launcher's bridge: every turn is a run of claude or agy, with their own tools and session
 local function subscription(slug, name, path, default)
   local EFFORTS = { "low", "medium", "high", "xhigh", "max" }
@@ -250,6 +263,9 @@ local function subscription(slug, name, path, default)
     end,
     build_body = function(_, body)
       body.nominal_cwd = maki.uv.cwd()
+      if helper then
+        body.nominal_helper = helper
+      end
       sent.note(slug, body)
       return body
     end,
@@ -535,6 +551,18 @@ function M.setup(keys)
       end,
     })
   end
+  -- The model the user assigned with # in /model: the bridge's programs, the workers tool and the prompt hint hear
+  -- about it. Refreshed where a call may park, because a /model pick fires no event of its own
+  maki.async.spawn(function()
+    M.refresh_helper()
+  end)
+  maki.api.create_autocmd({ "TurnStart", "ModelChanged" }, {
+    callback = function(ev)
+      maki.async.spawn(function()
+        M.refresh_helper(ev.data.session_id)
+      end)
+    end,
+  })
   if util.env("NOMINAL_BRIDGE") then
     if keys["claude-sub"] then
       subscription("claude-sub", "Claude subscription", "claude", "claude-opus-5-6")

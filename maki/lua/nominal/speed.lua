@@ -2,6 +2,7 @@
 -- subscription gets its program started while you still type, so that the answer begins sooner.
 local util = require("nominal.util")
 local info = require("nominal.info")
+local providers = require("nominal.providers")
 local shader = require("nominal.shader")
 local motion = require("nominal.motion")
 local ListPicker = require("maki.list_picker")
@@ -85,12 +86,14 @@ if port then
           return
         end
         local s = maki.session.read({ session = session }) or {}
+        -- The helper is part of the system text the program is started with, so it comes along here
+        providers.refresh_helper(session)
         local want = {
           chat = session, model = m.id, effort = m.thinking_shown or m.thinking, cwd = maki.uv.cwd(),
-          plan = s.mode == "plan",
+          plan = s.mode == "plan", helper = providers.helper(),
         }
         -- Once for each message is enough, and again after a long pause
-        local key = table.concat({ session, want.model, tostring(want.effort), want.cwd, tostring(want.plan),
+        local key = table.concat({ session, want.model, tostring(want.effort), want.cwd, tostring(want.plan), tostring(want.helper),
           tostring(#(require("nominal.meter").chat(session).turns)), tostring(os.time() // 480) }, "|")
         if key ~= asked then
           asked = key

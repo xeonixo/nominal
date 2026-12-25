@@ -2,6 +2,7 @@
 -- and Gemini (Antigravity) on the user's own login there. Each worker is a program of its own (`nominal agent run`), so none of
 -- maki's limits for tools, batches, subagents and background work apply: as many run as were asked for.
 local util = require("nominal.util")
+local providers = require("nominal.providers")
 local workers = require("nominal.workers")
 local ToolView = require("maki.tool_view")
 local M = {}
@@ -83,6 +84,8 @@ local function handler(input, ctx)
   end
   local session = ctx:session_id() or "none"
   local chat = maki.session.read({ session = session }) or {}
+  -- The model assigned with # in /model may have changed since the last turn; the handler may park, so ask here
+  providers.refresh_helper(session)
   local dir = maki.session.data_dir()
   maki.fs.mkdir(dir, { parents = true })
 
@@ -91,8 +94,9 @@ local function handler(input, ctx)
     local id = fresh_id()
     ids[i] = id
     a.agent = a.agent ~= "" and a.agent or nil
-    -- Without a wish they are of the model the user talks to
-    a.model = a.model ~= "" and a.model or not a.agent and chat.model or nil
+    -- Without a wish they are of the model the user talks to; reading only goes to the one assigned with # in /model
+    a.model = a.model ~= "" and a.model
+      or not a.agent and (a.read_only == true and providers.helper() or chat.model) or nil
     workers.expect(session, id, { name = util.trim(a.name) ~= "" and util.trim(a.name) or util.short(a.task, 40), task = a.task, agent = a.agent, model = a.model, effort = a.effort })
   end
   require("nominal.stage").wake()
@@ -238,6 +242,21 @@ function M.setup()
         .. "If the user asks for it, say so; don't replace it with another agent.",
     })
   end
+  -- The model can't find out by itself that reading goes to another one. Asked only once: when a hint changes, maki sends all of
+  -- them again into the chat, and to Claude and Gemini too, who don't have these tools.
+  local told
+  maki.api.register_prompt_hint({
+    slot = "tool_usage",
+    content = function(ctx)
+      if not told then
+        providers.refresh_helper(ctx and ctx.session_id)
+        local h = providers.helper()
+        told = h and ("- Long or broad reading (many files, long logs, summaries): start workers with `read_only` = true and without "
+          .. "`model` and `agent`. They run on " .. h .. ", which the user chose for that. What takes a few calls you do yourself.") or ""
+      end
+      return told
+    end,
+  })
   local function word(about_it)
     return { type = "string", description = about_it }
   end

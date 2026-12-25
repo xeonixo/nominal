@@ -1652,6 +1652,83 @@ def task_model(check):
     check(not m.problems(), "no warnings", "\n".join(m.problems())[:900])
 
 
+def assign(m, name):
+    """# on a row of /model: that model for the weak tier"""
+    m.send("/model")
+    m.wait("Models")
+    m.type(name)
+    m.wait(lambda: name in m.screen())
+    m.key("#", 0.5)
+    m.key(ESC, 0.5)
+
+
+@test
+def worker_weak_model(check):
+    """# in /model sends read-only workers without a model to that model, and nothing else"""
+    def script(body):
+        if not body.get("tools"):
+            return reply("A summary.")
+        last = body["messages"][-1]
+        if last["role"] == "tool" or "tool_result" in json.dumps(last):
+            return reply("done tool")
+        text = last_user(body)
+        if "look around" in text:
+            return reply(tools=[("workers", {"workers": [{"name": "Look", "task": "research the codebase", "read_only": True}]})])
+        if "change it" in text:
+            return reply(tools=[("workers", {"workers": [{"name": "Changer", "task": "change the thing"}]})])
+        if "pick one" in text:
+            return reply(tools=[("workers", {"workers": [{"name": "Picked", "task": "do a thing", "model": "mistral-vibe/mistral-5-flash"}]})])
+        if "research the codebase" in text or "change the thing" in text or "do a thing" in text:
+            return reply("the report")
+        return reply("ok")
+
+    m = check.maki(script, keys=("vibe",), env={"NOMINAL_MAKI": maki_path()})
+
+    def ran(prompt):
+        return [r["body"]["model"] for r in m.mock.chats() if r["body"].get("tools") and prompt in last_user(r["body"])]
+
+    def hints(text):
+        return [system_text(r["body"]) + history_text(r["body"]) for r in m.mock.chats()
+                if r["body"].get("tools") and text in last_user(r["body"])]
+
+    m.ready()
+    m.send("look around")
+    check(m.wait(lambda: len(ran("research the codebase")) >= 1, 20), "the first read-only worker runs", m.screen())
+    check(ran("research the codebase") == ["deepseek-v4-1-flash-1017"], "without an assignment it stays on the chat's model",
+          ran("research the codebase"))
+    check(not any("chose for that" in h for h in hints("look around")), "the prompt has no hint without an assignment",
+          hints("look around")[:1])
+
+    assign(m, "mistral-5-nano")
+    state = "home/AppData/Roaming/maki/model-tiers" if WINDOWS else "home/.local/state/maki/model-tiers"
+    tiers = (m.box.root / state).read_text("utf-8") if (m.box.root / state).exists() else ""
+    check("mistral-vibe/mistral-5-nano" in tiers, "# assigns the weak tier", tiers)
+
+    m.send("look around")
+    check(m.wait(lambda: len(ran("research the codebase")) >= 2, 20), "the second read-only worker runs", m.screen())
+    check(ran("research the codebase")[-1] == "mistral-5-nano", "a read-only worker without a model runs on the assigned one",
+          ran("research the codebase"))
+    check(not any("chose for that" in h for h in hints("look around")), "the prompt of a running nominal stays the same",
+          hints("look around")[-1:])
+    m.key(alt("w"), 0.8)
+    check(m.wait("mistral-5-nano", 5), "the board shows the model of the worker", m.screen())
+    m.key(ESC, 0.4)
+    m.send("change it")
+    check(m.wait(lambda: len(ran("change the thing")) >= 1, 20), "the worker that may write runs", m.screen())
+    check(ran("change the thing") == ["deepseek-v4-1-flash-1017"], "a worker that may write stays on the chat's model",
+          ran("change the thing"))
+    m.send("pick one")
+    check(m.wait(lambda: len(ran("do a thing")) >= 1, 20), "the worker with a model runs", m.screen())
+    check(ran("do a thing") == ["mistral-5-flash"], "a worker with a model stays on it", ran("do a thing"))
+    check(not m.problems(), "no warnings", "\n".join(m.problems())[:900])
+    m = check.maki(script, box=m.box, keys=("vibe",), env={"NOMINAL_MAKI": maki_path()})
+    m.ready()
+    m.send("hello there")
+    m.wait_chats(1)
+    check(any("They run on mistral-vibe/mistral-5-nano" in h for h in hints("hello there")), "after a new start the model is told",
+          hints("hello there")[-1:])
+
+
 RETRY = "def retry():\n    delay = 100\n    return delay\n"
 
 
@@ -2124,6 +2201,67 @@ def subscriptions(check):
         check(not problems, "no warnings", "\n".join(problems)[:900])
         bridge = [p for p in (box.home / ".nominal" / "bridge").iterdir() if p.name.startswith("claude-")]
         check(len(bridge) == 1, "one chat is noted for Claude", bridge)
+    finally:
+        for maki in check.makis:
+            maki.term.kill()
+        box.remove()
+
+
+@test
+def subscription_helper(check):
+    """# in /model tells the subscription's program to give simple work to that model"""
+    box = Box()
+    box.program("claude", FAKE_CLI)
+    box.program("agy", FAKE_CLI)
+    try:
+        m = check.maki(box=box, keys=(), launcher=True)
+        check(m.ready(), "starts without any API key", m.screen())
+
+        def turns():
+            return [c for c in cli_calls(box) if "bypassPermissions" in c["args"] or "auto" in c["args"]]
+
+        def started():
+            f = box.bin / "starts.jsonl"
+            return [json.loads(l) for l in f.read_text("utf-8").splitlines()] if f.exists() else []
+
+        m.send("first hello")
+        check(m.wait(lambda: len(turns()) >= 1, 20), "the first turn goes to Claude", m.screen())
+        check(m.wait("Claude answers", 15), "it answers", m.screen())
+        c = turns()[-1]
+        session = "cla-%d" % c["pid"]
+        system = " ".join(c["args"])
+        check("simple work" not in system, "without an assignment the instructions stay as they were", system[-500:])
+
+        assign(m, "claude-haiku-5-5")
+        state = "home/AppData/Roaming/maki/model-tiers" if WINDOWS else "home/.local/state/maki/model-tiers"
+        tiers = (box.root / state).read_text("utf-8") if (box.root / state).exists() else ""
+        check("claude-sub/claude-haiku-5-5" in tiers, "# assigns the weak tier", tiers)
+
+        n = len(turns())
+        m.send("second hello")
+        check(m.wait(lambda: len(turns()) > n, 20), "the next turn goes on", m.screen())
+        check(m.wait("Claude answers", 15), "it answers again", m.screen())
+        c = turns()[-1]
+        system = " ".join(c["args"])
+        check("simple work" in system and 'model "haiku"' in system,
+              "the assigned Haiku is in the instructions, as Claude's own subagents", system[-700:])
+        check("agent run --read-only --model claude-sub/claude-haiku-5-5" not in system,
+              "no second process for a model of the subscription itself", system[-700:])
+        check(c["resume"] == session, "the conversation is kept when the instructions change", c)
+        check("context-update" not in c["prompt"], "and the instructions for maki's own tools stay out of it", c["prompt"][-900:])
+
+        check(m.wait(lambda: started() and 'model "haiku"' in " ".join(started()[-1]["args"]), 15),
+              "the claude started while typing gets the same instructions", [s["args"] for s in started()][-1:])
+
+        # A worker on a subscription model: agent run --model claude-sub/... is --agent claude --model <bare id>
+        p = subprocess.run([nominal_path(), "agent", "run", "--read-only", "--model", "claude-sub/claude-haiku-5-5", "say hi"],
+                           env=box.env(), cwd=box.work, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT, timeout=60)
+        out = p.stdout.decode("utf-8", "replace")
+        c = cli_calls(box)[-1]
+        check(p.returncode == 0 and "Claude answers" in out and c["model"] == "claude-haiku-5-5" and "--agent" not in c["args"],
+              "a worker on claude-sub/... runs Claude with the bare id, no --agent", (out[-200:], c["args"]))
+        check(not [p for p in m.problems() if "limit reached" not in p], "no warnings", "\n".join(m.problems())[:900])
     finally:
         for maki in check.makis:
             maki.term.kill()

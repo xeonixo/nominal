@@ -179,6 +179,24 @@ nominal does not pass the model keys on to the commands the model runs.
 `/model` offers the models of every key you have. `nominal usage` or `/usage` shows how much Mistral budget
 is used, and the status line shows it as a small bar.
 
+### A model for simple work
+
+Reading many files, long logs and documents doesn't need your best model. Press `#` on a row in `/model` to choose another one for
+that, and `#` again to take it back. It can be from any provider, also one on your own computer. Without a choice nothing changes.
+
+- **In a chat with a Claude subscription**, Haiku (`claude-sub/claude-haiku-5-5`) is the natural choice. Claude then hands long
+  reading to its own subagents with Haiku. Otherwise they run on the model of the chat and use up your limit faster. It saves limit
+  but takes longer: ten long pages took about half the cost and almost three times as long.
+- **With a model of another provider, or in a chat with Antigravity**, that work goes to a worker on the chosen model.
+- **In all other chats** (Mistral, API keys, freepi, local) a worker that only reads runs on it, unless you or the model asked for
+  another one. The model of the chat starts such workers by itself only after the next start of nominal.
+
+Claude and Gemini decide themselves when they hand something over. Small things and everything that needs judgement stay with the model
+of the chat.
+
+A local model needs a context of 16k or more for this, better 32k, see [Local AI](#local-ai). `$` in `/model` chooses the model that
+summarizes long chats.
+
 ## Commands
 
 | Command | What it does |
